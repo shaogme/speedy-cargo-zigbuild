@@ -1,0 +1,74 @@
+name: Test Action
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'action.yml'
+      - '.github/workflows/test-action.yml'
+  pull_request:
+    paths:
+      - 'action.yml'
+      - '.github/workflows/test-action.yml'
+  workflow_dispatch:
+
+jobs:
+  test-installation:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x64
+          - os: ubuntu-latest
+            version: latest
+            use-musl: false
+          # Linux x64 MUSL
+          - os: ubuntu-latest
+            version: latest
+            use-musl: true
+          # Linux ARM64 (if available)
+          - os: ubuntu-24.04-arm
+            version: latest
+            use-musl: false
+            
+          # Windows x64
+          - os: windows-latest
+            version: latest
+          # Windows ARM64
+          - os: windows-11-arm
+            version: latest
+            
+          # macOS ARM64 (Apple Silicon)
+          - os: macos-latest
+            version: latest
+          # macOS x64 (Intel)
+          - os: macos-26-intel
+            version: v0.22.1
+
+    runs-on: ${{ matrix.os }}
+    name: Test ${{ matrix.version }} on ${{ matrix.os }} (musl:${{ matrix.use-musl || 'false' }})
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cargo-zigbuild
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          use-musl: ${{ matrix.use-musl || 'false' }}
+
+      - name: Verify Installation
+        shell: bash
+        run: |
+          echo "Checking cargo-zigbuild version..."
+          cargo-zigbuild --version
+          
+          echo "Checking path..."
+          which cargo-zigbuild
+          
+          # Basic dry-run check (might fail if zig is not installed, but binary should run)
+          # We just want to check if the binary can execute.
+          cargo-zigbuild --help | head -n 1

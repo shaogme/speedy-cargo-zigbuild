@@ -1,0 +1,134 @@
+name: 'Setup cargo-zigbuild'
+description: 'Install cargo-zigbuild and add it to PATH'
+inputs:
+  version:
+    description: 'Version of cargo-zigbuild to install (e.g., v0.22.1)'
+    required: false
+    default: 'latest'
+  use-musl:
+    description: 'Use the MUSL variant for Linux x86_64'
+    required: false
+    default: 'false'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Get version and platform details
+      shell: bash
+      run: |
+        if [ "${{ inputs.version }}" = "latest" ]; then
+          URL_PREFIX="https://github.com/rust-cross/cargo-zigbuild/releases/latest/download"
+        else
+          VERSION="${{ inputs.version }}"
+          # Ensure version starts with 'v' if it doesn't
+          if [[ ! "$VERSION" =~ ^v ]]; then
+            VERSION="v$VERSION"
+          fi
+          URL_PREFIX="https://github.com/rust-cross/cargo-zigbuild/releases/download/${VERSION}"
+        fi
+        echo "URL_PREFIX=$URL_PREFIX" >> $GITHUB_ENV
+
+        # Map Architecture
+        ARCH_RAW="${{ runner.arch }}"
+        case "$ARCH_RAW" in
+          X64) ARCH="x86_64" ;;
+          ARM64) ARCH="aarch64" ;;
+          *) echo "Unsupported architecture: $ARCH_RAW"; exit 1 ;;
+        esac
+
+        # Map OS and determine asset name
+        OS_RAW="${{ runner.os }}"
+        case "$OS_RAW" in
+          Linux)
+            if [ "$ARCH" = "x86_64" ] && [ "${{ inputs.use-musl }}" = "true" ]; then
+              ASSET="cargo-zigbuild-${ARCH}-unknown-linux-musl.tar.xz"
+            else
+              ASSET="cargo-zigbuild-${ARCH}-unknown-linux-gnu.tar.xz"
+            fi
+            ;;
+          macOS)
+            ASSET="cargo-zigbuild-${ARCH}-apple-darwin.tar.xz"
+            ;;
+          Windows)
+            ASSET="cargo-zigbuild-${ARCH}-pc-windows-msvc.zip"
+            ;;
+          *) echo "Unsupported OS: $OS_RAW"; exit 1 ;;
+        esac
+
+        echo "VERSION=$VERSION" >> $GITHUB_ENV
+        echo "ASSET=$ASSET" >> $GITHUB_ENV
+
+    - name: Download cargo-zigbuild
+      shell: bash
+      run: |
+        URL="${URL_PREFIX}/${ASSET}"
+        CHECKSUM_URL="${URL}.sha256"
+        
+        # Retry logic: attempt download up to 3 times
+        SUCCESS=false
+        for i in {1..3}; do
+          echo "Attempt $i: Downloading $ASSET from $URL..."
+          if curl -fL -o "$ASSET" "$URL" && curl -fL -o "${ASSET}.sha256" "$CHECKSUM_URL"; then
+            SUCCESS=true
+            break
+          fi
+          echo "Attempt $i failed. Retrying in 5 seconds..."
+          sleep 5
+        done
+        
+        if [ "$SUCCESS" = "false" ]; then
+          echo "Failed to download cargo-zigbuild after 3 attempts."
+          exit 1
+        fi
+
+    - name: Verify Checksum
+      shell: bash
+      run: |
+        EXPECTED_SHA=$(cat "${ASSET}.sha256" | awk '{print $1}')
+        
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA=$(sha256sum "$ASSET" | awk '{print $1}')
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA=$(shasum -a 256 "$ASSET" | awk '{print $1}')
+        else
+          echo "No checksum tool found (sha256sum or shasum)."
+          exit 1
+        fi
+        
+        if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+          echo "Checksum mismatch!"
+          echo "Expected: $EXPECTED_SHA"
+          echo "Actual:   $ACTUAL_SHA"
+          exit 1
+        fi
+        echo "Checksum verified successfully."
+
+    - name: Extract and Install
+      shell: bash
+      run: |
+        BIN_DIR="${{ github.action_path }}/bin"
+        mkdir -p "$BIN_DIR"
+        
+        if [[ "$ASSET" == *.zip ]]; then
+          unzip -o "$ASSET" -d "$BIN_DIR"
+          # Move binary to root if it's in a subfolder
+          find "$BIN_DIR" -name "cargo-zigbuild.exe" -exec mv {} "$BIN_DIR/" \;
+        else
+          # Extract tar.xz
+          mkdir -p tmp_extract
+          tar -xf "$ASSET" -C tmp_extract
+          
+          # Find the binary named 'cargo-zigbuild'
+          BINARY_PATH=$(find tmp_extract -name "cargo-zigbuild" -type f | head -n 1)
+          if [ -n "$BINARY_PATH" ]; then
+            mv "$BINARY_PATH" "$BIN_DIR/"
+          else
+            echo "Could not find cargo-zigbuild binary in extracted archive."
+            ls -R tmp_extract
+            exit 1
+          fi
+        fi
+        
+        # Add to PATH
+        echo "$BIN_DIR" >> $GITHUB_PATH
+        chmod +x "$BIN_DIR/cargo-zigbuild"* 2>/dev/null || true

@@ -1,0 +1,5 @@
+bin/
+tmp_extract/
+*.tar.xz
+*.zip
+*.sha256
